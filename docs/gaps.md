@@ -114,8 +114,8 @@ Detail in [file-format-parity.md](file-format-parity.md).
   before fonts arrive is drawn again. Left: a weight of a variable font draws its default instance
   (usvg loads the font file, not the named instance); the families of linked SVG pictures and of an
   SVG nested in another aren't fetched before the first frame (they draw with the faces already
-  there); an SVG with more than 4,096 text elements, 128 KiB of text or one element over 4 KiB
-  draws without its text, its shapes intact.
+  there); an SVG with more than 4,096 text elements, 128 KiB of text or one element over 4 KiB, or
+  one that declares an XML entity, draws without its text, its shapes intact.
 - **Impact:** a label in a variable family's light or bold weight draws regular; a linked SVG's
   labels can draw in a stand-in.
 - **Estimate:** 1–3 h.

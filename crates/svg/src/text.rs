@@ -12,8 +12,9 @@
 //! draws as Liberation Sans or Arimo). A list with neither draws as slide text draws its first
 //! family when that is missing ([`FontDb::document_face`]).
 //!
-//! The work is bounded: a picture with more `<text>` elements or characters than the caps, or a
-//! longer element, has its text left out (its shapes still draw), and the spans laid out per
+//! The work is bounded: a picture with more `<text>` elements or characters than the caps, a
+//! longer element, or an entity declaration (whose expansion no count of the markup bounds) has
+//! its text left out (its shapes still draw), and the spans laid out per
 //! picture are capped so that `<use>` copies of a text can't multiply the layout work past about
 //! [`MAX_LAID_OUT`] characters.
 
@@ -47,8 +48,9 @@ pub(crate) struct TextLoad {
     pub bytes: usize,
     /// The most bytes of character data in one of them.
     pub longest: usize,
-    /// Their character data refers to an entity the document declares, which can expand to any
-    /// length: the counts above don't bound it.
+    /// The document declares an entity, which can expand to text or to `<text>` markup of any
+    /// length anywhere it is referenced: the counts above don't bound it. PowerPoint's SVGs
+    /// declare none.
     pub entities: bool,
 }
 
@@ -69,7 +71,7 @@ impl TextLoad {
 /// comments and CDATA are skipped and counted as usvg reads them, and a namespace prefix
 /// (`svg:text`) is allowed.
 pub(crate) fn scan(xml: &[u8]) -> TextLoad {
-    let mut load = TextLoad::default();
+    let mut load = TextLoad { entities: find(xml, 0, b"<!ENTITY").is_some(), ..TextLoad::default() };
     let (mut depth, mut current, mut i) = (0usize, 0usize, 0usize);
     let count = |n: usize, depth: usize, current: &mut usize, load: &mut TextLoad| {
         if depth > 0 {
@@ -82,9 +84,6 @@ pub(crate) fn scan(xml: &[u8]) -> TextLoad {
         if rest.first() != Some(&b'<') {
             let n = rest.iter().position(|b| *b == b'<').unwrap_or(rest.len());
             count(n, depth, &mut current, &mut load);
-            if depth > 0 && declared_entity(&rest[..n]) {
-                load.entities = true;
-            }
             i += n;
             continue;
         }
@@ -127,14 +126,6 @@ pub(crate) fn scan(xml: &[u8]) -> TextLoad {
     }
     load.longest = load.longest.max(current);
     load
-}
-
-/// Character data refers to an entity other than the predefined five and character references.
-fn declared_entity(data: &[u8]) -> bool {
-    data.iter().enumerate().filter(|(_, b)| **b == b'&').any(|(i, _)| {
-        let rest = data.get(i + 1..).unwrap_or_default();
-        !(rest.starts_with(b"#") || [&b"amp;"[..], b"lt;", b"gt;", b"quot;", b"apos;"].iter().any(|p| rest.starts_with(p)))
-    })
 }
 
 /// Just past the `>` ending a tag whose attributes start at `from` (quoted `>` skipped).

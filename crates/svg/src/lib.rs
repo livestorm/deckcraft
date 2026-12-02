@@ -148,7 +148,7 @@ pub fn rasterize_png(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
 pub fn text_fonts(bytes: &[u8]) -> Vec<TextFont> {
     let Some(xml) = svg_xml(bytes) else { return Vec::new() };
     let load = text::scan(&xml);
-    if load.elements == 0 {
+    if load.elements == 0 || load.entities {
         return Vec::new();
     }
     let _text = text::scan_session(load);
@@ -509,6 +509,13 @@ mod tests {
 
         let entity = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY w "WWWWWWWW">]><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="0" y="30" font-size="20">&w;&w;</text></svg>"#;
         assert_eq!(ink(entity), 0, "a declared entity can expand past the caps");
+        // An entity referenced outside any <text> that expands to one: the markup holds no
+        // <text> to count, so no count bounds it.
+        let markup = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY t "<text x='0' y='30' font-size='20'>WWW</text>">]><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="10" height="10" fill="red"/>&t;</svg>"#;
+        let img = rasterize(markup, 40).unwrap();
+        assert_eq!(img.get_pixel(2, 2).0[0], 255, "the shapes still draw");
+        assert_eq!(img.pixels().filter(|p| p[3] > 0).count(), 100, "only the rectangle has ink");
+        assert!(text_fonts(markup).is_empty(), "and its text asks for no font");
         let predefined =
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="0" y="30" font-size="20">&amp;&#87;</text></svg>"#;
         assert!(ink(predefined) > 20);

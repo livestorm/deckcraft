@@ -14,6 +14,7 @@ deckcraft-pptx = { workspace = true }
 deckcraft-format = { workspace = true }
 deckcraft-anim = { workspace = true }
 deckcraft-render = { workspace = true }
+deckcraft-svg = { workspace = true }
 deckcraft-fonts = { workspace = true }
 deckcraft-geom = { workspace = true }
 deckcraft-text = { workspace = true }

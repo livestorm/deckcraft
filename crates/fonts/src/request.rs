@@ -23,6 +23,40 @@ impl Category {
             Category::Mono => "Cousine",
         }
     }
+
+    /// The family a CSS generic of this kind (`sans-serif`, `serif`, `monospace`) is drawn as: the
+    /// one browsers default to, which document text resolves to its open stand-ins (Liberation,
+    /// then [`Category::generic_family`]'s Arimo, Tinos or Cousine).
+    pub fn css_default_family(self) -> &'static str {
+        match self {
+            Category::Sans => "Arial",
+            Category::Serif => "Times New Roman",
+            Category::Mono => "Courier New",
+        }
+    }
+}
+
+/// The kind of face a CSS generic family keyword asks for (`sans-serif`, `serif`, `monospace`,
+/// and the rarer `cursive`, `fantasy` and `system-ui` families, drawn sans). `None` for a family
+/// name.
+pub fn css_generic(name: &str) -> Option<Category> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "serif" | "ui-serif" => Some(Category::Serif),
+        "monospace" | "ui-monospace" => Some(Category::Mono),
+        "sans-serif" | "ui-sans-serif" | "system-ui" | "ui-rounded" | "cursive" | "fantasy" | "emoji" | "math" | "fangsong" => Some(Category::Sans),
+        _ => None,
+    }
+}
+
+/// A family name as PowerPoint's SVG export writes it, without the `_MSFontService` suffix it
+/// adds to a second copy of each family ("Aptos_MSFontService" is Aptos).
+pub fn strip_font_service(name: &str) -> &str {
+    const SUFFIX: &str = "_msfontservice";
+    let name = name.trim();
+    match name.len().checked_sub(SUFFIX.len()) {
+        Some(cut) if name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(SUFFIX) => name[..cut].trim(),
+        _ => name,
+    }
 }
 
 /// The kind of face `family` is: from `pitchFamily` (its family bits, then fixed pitch), then
@@ -251,6 +285,24 @@ mod tests {
         for f in ["Open Sans", "Noto Sans", "Noto Sans Bengali", "Noto Naskh Arabic", "Sourcery"] {
             assert!(!is_excluded_family(f), "{f}");
         }
+    }
+
+    #[test]
+    fn css_generics_have_a_kind_and_family_names_do_not() {
+        assert_eq!(css_generic("sans-serif"), Some(Category::Sans));
+        assert_eq!(css_generic(" Serif "), Some(Category::Serif));
+        assert_eq!(css_generic("monospace"), Some(Category::Mono));
+        assert_eq!(css_generic("Arial"), None);
+        assert_eq!(Category::Serif.css_default_family(), "Times New Roman");
+    }
+
+    #[test]
+    fn the_font_service_suffix_comes_off() {
+        assert_eq!(strip_font_service("Aptos_MSFontService"), "Aptos");
+        assert_eq!(strip_font_service("TT Commons Light_msfontservice"), "TT Commons Light");
+        assert_eq!(strip_font_service("Arial"), "Arial");
+        assert_eq!(strip_font_service("_MSFontService"), "");
+        assert_eq!(strip_font_service("é"), "é");
     }
 
     #[test]

@@ -9,8 +9,10 @@ description = "Rasterize SVG pictures for slides and for the PNG PowerPoint keep
 workspace = true
 
 [dependencies]
+deckcraft-fonts = { workspace = true }
 flate2 = "1.1.10"
 image = { workspace = true }
-# No text: SVG text is not drawn (no fonts are loaded), and the feature's font stack adds about
-# 1.5 MB to the browser player's wasm.
-resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "svgz"] }
+log = { workspace = true }
+# `text` draws `<text>` with the faces `deckcraft-fonts` holds (see `text.rs`). No `system-fonts`
+# or `memmap-fonts`: usvg never reads font files itself, which also keeps it wasm-safe.
+resvg = { version = "0.48.1", default-features = false, features = ["raster-images", "svgz", "text"] }

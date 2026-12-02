@@ -3,6 +3,28 @@
 What the webinar room has to do to adopt each version of `@livestorm/deckcraft-player`. The API is
 documented in the package's README and at the top of `player.js` and `worker.js`.
 
+## Unreleased: text in SVG pictures
+
+Draft for the next release (merged into its section when the version is set).
+
+A customer's slide lost most of its labels in the room: its main graphic is one SVG picture with
+129 `<text>` elements and no PNG fallback, and the player drew no SVG text at all, in any font.
+Chrome shows every label.
+
+**What changes in the package:**
+
+- SVG text is drawn, in the deck's fonts or their stand-ins, as slide text is. A family the font
+  server doesn't have (a commercial one, or Microsoft's Aptos) draws in its open stand-in;
+  `sans-serif`, `serif` and `monospace` draw as Arimo, Tinos and Cousine. Transparent text (the
+  searchable copies PowerPoint writes over letters it drew as paths) stays invisible.
+- `fontRequests()` lists the families the visible text of the show's SVG pictures uses, with slide
+  text's, so the worker fetches them from `fontsBase` before the first frame, as before. A deck
+  with such a picture can ask for a few more fonts (still at most 64).
+- `deckcraft_player_bg.wasm` is larger: resvg's text support brings its own font stack (sizes in
+  the pull request).
+
+**What to change in the room:** nothing. The API and messages are unchanged.
+
 ## 0.13.0: clip sound kept apart from Mute, media actions that don't move the deck, missing pictures explained
 
 Three changes, each with its own room work. **Bump `@livestorm/deckcraft-player` to 0.13.0 and ship

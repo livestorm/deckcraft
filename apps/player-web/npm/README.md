@@ -37,6 +37,9 @@ font server: a Google Fonts mirror with every weight and character set, one fold
 Opening a deck then downloads just the fonts it uses, before its first slide is drawn:
 
 - fonts the deck embeds are used as they are;
+- text in the deck's SVG pictures counts as slide text does: its families are fetched the same
+  way (PowerPoint's `_MSFontService` copies are the same family; `sans-serif`, `serif` and
+  `monospace` are Arial, Times New Roman and Courier New, so Arimo, Tinos and Cousine);
 - a family on the server is fetched by name, in the weights and styles the deck uses
   ("Montserrat Light" is Montserrat's 300 face);
 - Office fonts get their open stand-ins with the same widths (Calibri: Carlito, Cambria: Caladea,

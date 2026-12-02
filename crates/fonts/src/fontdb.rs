@@ -2,7 +2,7 @@
 //! time a lookup needs them, native only), outline cache.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use kurbo::BezPath;
@@ -287,6 +287,14 @@ impl FontFace {
             FontBytes::Owned(v) => v.as_slice(),
         }
     }
+    /// The font file the face is in, shared rather than copied, for a font stack that keeps its
+    /// own handle on the bytes (SVG text). The face is face [`FontFace::index`] of it.
+    pub fn shared_data(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        match &self.bytes {
+            FontBytes::Static(b) => Arc::new(*b),
+            FontBytes::Owned(v) => v.clone(),
+        }
+    }
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
         skrifa::FontRef::from_index(self.data(), self.index).ok()
     }
@@ -396,6 +404,9 @@ pub struct FontDb {
     /// first.
     #[cfg(not(target_arch = "wasm32"))]
     loading: Mutex<()>,
+    /// Bumped each time [`FontDb::add_font`] or [`FontDb::add_font_as`] adds a face, so whoever
+    /// keeps text drawn with the old faces (an SVG picture's pixels) knows to draw it again.
+    generation: AtomicU64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -967,7 +978,15 @@ impl FontDb {
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
             loading: Mutex::new(()),
+            generation: AtomicU64::new(0),
         }
+    }
+
+    /// Changes whenever [`FontDb::add_font`] or [`FontDb::add_font_as`] adds a face: a family
+    /// that was missing may now draw as itself. Installed fonts loaded on demand don't change it,
+    /// since lookups already find them by name.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Enable or disable the lazy system-font fallback for characters the loaded fonts lack
@@ -1032,7 +1051,8 @@ impl FontDb {
     /// Add a user font (TTF/OTF/TTC bytes). Returns the number of faces added (0 if unparseable or
     /// every face was already present).
     pub fn add_font(&self, bytes: Vec<u8>) -> usize {
-        self.add_fonts(vec![bytes])
+        let added = self.add_fonts(vec![bytes]);
+        self.bump(added)
     }
 
     /// Add a font file under another family name: its faces keep their styles but answer to
@@ -1044,7 +1064,16 @@ impl FontDb {
         if family.is_empty() {
             return 0;
         }
-        self.add_named(vec![bytes], Some(family))
+        let added = self.add_named(vec![bytes], Some(family));
+        self.bump(added)
+    }
+
+    /// Bump [`FontDb::generation`] when `added` faces were added; returns `added`.
+    fn bump(&self, added: usize) -> usize {
+        if added > 0 {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        added
     }
 
     /// Add font files together: lookups see all of their faces or none, never part of a family.

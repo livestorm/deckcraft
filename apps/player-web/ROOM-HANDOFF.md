@@ -3,9 +3,9 @@
 What the webinar room has to do to adopt each version of `@livestorm/deckcraft-player`. The API is
 documented in the package's README and at the top of `player.js` and `worker.js`.
 
-## Unreleased: text in SVG pictures
+## 0.14.0: text in SVG pictures
 
-Draft for the next release (merged into its section when the version is set).
+**Bump `@livestorm/deckcraft-player` to 0.14.0.** No room code changes.
 
 A customer's slide lost most of its labels in the room: its main graphic is one SVG picture with
 129 `<text>` elements and no PNG fallback, and the player drew no SVG text at all, in any font.
@@ -20,8 +20,9 @@ Chrome shows every label.
 - `fontRequests()` lists the families the visible text of the show's SVG pictures uses, with slide
   text's, so the worker fetches them from `fontsBase` before the first frame, as before. A deck
   with such a picture can ask for a few more fonts (still at most 64).
-- `deckcraft_player_bg.wasm` is larger: resvg's text support brings its own font stack (sizes in
-  the pull request).
+- `deckcraft_player_bg.wasm` is larger: resvg's text support brings its own font stack. Measured
+  with the same wasm-opt against 0.13.0: 7.46 MB → 9.00 MB raw, 2.67 MB → 3.12 MB gzip, 1.90 MB →
+  2.12 MB brotli.
 
 **What to change in the room:** nothing. The API and messages are unchanged.
 

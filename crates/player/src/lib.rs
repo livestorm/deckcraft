@@ -37,6 +37,8 @@ mod tests;
 mod tests_linked;
 #[cfg(test)]
 mod tests_links;
+#[cfg(test)]
+mod tests_svg_text;
 
 pub use deckcraft_model::MediaId;
 pub use linked::{LinkedImage, LinkedImageError, MAX_LINKED_IMAGE_BYTES, MAX_LINKED_IMAGES, MAX_LINKED_TOTAL_BYTES, MAX_MEDIA_URL_LEN, media_url};
@@ -260,8 +262,11 @@ impl Player {
     /// The fonts this deck needs and the machine lacks, for the host to fetch: each style of each
     /// missing family (with the families to try for it), and a face for each script the Latin
     /// fonts don't draw. Fonts the deck embeds are already installed and asked for nothing.
+    /// The families text in the show's SVG pictures is drawn in count as slide text's do.
     pub fn font_requests(&self) -> Vec<FontRequest> {
-        requests_for(&deckcraft_model::fonts::used_fonts(&self.pres), |f| FontDb::global().has_family(f))
+        let mut used = deckcraft_model::fonts::used_fonts(&self.pres);
+        add_svg_fonts(&mut used, &self.pres, &self.order);
+        requests_for(&used, |f| FontDb::global().has_family(f))
     }
 
     /// Hand transition frames out as layers ([`Tick::transition`]) for the host to draw on a GPU,
@@ -763,6 +768,49 @@ fn requests_for(used: &[deckcraft_model::fonts::UsedFont], has: impl Fn(&str) ->
         }
     }
     out
+}
+
+/// Add the families the visible text of the show's embedded SVG pictures is drawn in to `used`
+/// ([`deckcraft_svg::text_fonts`]), after slide text's. A generic keyword in the family's list
+/// (`sans-serif`) becomes the hint that picks the generic stand-in. Linked pictures arrive after
+/// the fonts are fetched and draw with what there is then.
+fn add_svg_fonts(used: &mut Vec<deckcraft_model::fonts::UsedFont>, pres: &Presentation, order: &[usize]) {
+    use deckcraft_fonts::request::Category;
+    let mut seen = std::collections::HashSet::new();
+    for slide in order.iter().filter_map(|&i| pres.slides.get(i)) {
+        for id in linked::slide_refs(pres, slide) {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(item) = pres.media(id).filter(|m| m.link.is_none()) else { continue };
+            for f in deckcraft_svg::text_fonts(&item.data) {
+                let i = match used.iter().position(|u| u.family.eq_ignore_ascii_case(&f.family)) {
+                    Some(i) => i,
+                    None => {
+                        used.push(deckcraft_model::fonts::UsedFont { family: f.family.clone(), ..Default::default() });
+                        used.len() - 1
+                    }
+                };
+                let Some(u) = used.get_mut(i) else { continue };
+                u.styles.insert((f.bold, f.italic));
+                if u.hint.is_none()
+                    && let Some(kind) = f.generic
+                {
+                    let pitch_family = match kind {
+                        Category::Serif => 0x10,
+                        Category::Sans => 0x20,
+                        Category::Mono => 0x30,
+                    };
+                    u.hint = Some(deckcraft_model::text::FontHint { typeface: f.family.clone(), panose: None, pitch_family: Some(pitch_family) });
+                }
+                for c in f.chars.chars() {
+                    if !u.chars.contains(c) {
+                        u.chars.push(c);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// One slide's speaker notes, by its id in the file ([`Player::notes_of`]).

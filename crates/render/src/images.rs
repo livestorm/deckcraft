@@ -28,7 +28,9 @@ struct Entry {
 
 #[derive(Default)]
 struct Cache {
-    map: HashMap<(usize, u32, u64), Entry>,
+    /// By bytes address, size bucket, adjustments and, for pictures that draw text, the font
+    /// generation they were drawn with ([`text_fonts_key`]).
+    map: HashMap<(usize, u32, u64, u64), Entry>,
     bytes: usize,
     clock: u64,
     /// Failed sources by address; each holds its bytes so the address can't be reused while it
@@ -353,7 +355,8 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
     }
     // Power-of-two size buckets so zooming doesn't re-decode every frame.
     let bucket = (want.max(16.0).log2().ceil() as u32).min(15);
-    let key = (addr, bucket, adjust_key(adj));
+    let fonts = text_fonts_key(bytes);
+    let key = (addr, bucket, adjust_key(adj), fonts);
     if let Some(pm) = with(|c| {
         c.clock += 1;
         let clock = c.clock;
@@ -380,6 +383,16 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
     let pm = pixmap(&img)?;
     with(|c| {
         c.clock += 1;
+        // Drawn with fewer fonts than there are now: never shown again.
+        let mut stale = 0;
+        c.map.retain(|k, e| {
+            let keep = k.0 != addr || k.3 == fonts || !Arc::ptr_eq(&e.src, bytes);
+            if !keep {
+                stale += e.pm.width() as usize * e.pm.height() as usize * 4;
+            }
+            keep
+        });
+        c.bytes = c.bytes.saturating_sub(stale);
         let n = w as usize * h as usize * 4;
         c.bytes += n;
         c.map.insert(key, Entry { src: bytes.clone(), pm: pm.clone(), stamp: c.clock });
@@ -391,6 +404,15 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
         }
     });
     Some(pm)
+}
+
+/// For a picture that draws text with the document's fonts (SVG, WMF, EMF), the font database's
+/// [`generation`](deckcraft_fonts::FontDb::generation): once fonts are added (the browser player's
+/// downloads, a deck's embedded fonts, a font the user adds), a picture drawn before is drawn
+/// again rather than kept with its text in a stand-in, or missing. 0 for other pictures.
+fn text_fonts_key(bytes: &[u8]) -> u64 {
+    let draws_text = deckcraft_svg::is_svgz(bytes) || crate::metafile::is_metafile(bytes) || deckcraft_svg::is_svg(bytes);
+    if draws_text { deckcraft_fonts::FontDb::global().generation().wrapping_add(1) } else { 0 }
 }
 
 /// Drop everything cached for `bytes`: its decoded pictures at every size and adjustment, its
@@ -711,6 +733,23 @@ mod tests {
         let b = decode_for(&good, 64.0, &PictureAdjust::default()).expect("cached");
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!((a.width(), a.height()), (20, 10));
+    }
+
+    #[test]
+    fn an_svg_picture_is_drawn_again_once_fonts_are_added() {
+        let adj = PictureAdjust::default();
+        let svg = Arc::new(br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="16"><text x="0" y="14" font-family="Renderprobe Sans,sans-serif" font-size="14">Hi</text></svg>"#.to_vec());
+        let png = Arc::new(grey_png(20, 10));
+        let a = decode_for(&svg, 64.0, &adj).expect("decodes");
+        assert!(Arc::ptr_eq(&a, &decode_for(&svg, 64.0, &adj).expect("cached")), "kept while the fonts stay the same");
+        let p = decode_for(&png, 64.0, &adj).expect("decodes");
+        let db = deckcraft_fonts::FontDb::global();
+        let face = db.face(deckcraft_fonts::LAST_RESORT_FAMILY, "Regular");
+        assert!(db.add_font_as(face.data().to_vec(), "Renderprobe Sans") > 0);
+        let b = decode_for(&svg, 64.0, &adj).expect("decodes again");
+        assert!(!Arc::ptr_eq(&a, &b), "the picture drawn with the old fonts is not reused");
+        assert_eq!(Arc::strong_count(&a), 1, "nor kept");
+        assert!(Arc::ptr_eq(&p, &decode_for(&png, 64.0, &adj).expect("cached")), "a raster picture is kept");
     }
 
     #[test]

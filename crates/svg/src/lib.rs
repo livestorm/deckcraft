@@ -1,12 +1,17 @@
 //! SVG pictures, rasterized for the slide and for the PNG fallback stored next to an icon.
 //!
 //! An SVG is not allowed to read a file or a URL. Embedded data-URL images are drawn when they
-//! fit the size cap. Text is not drawn: no fonts are loaded.
+//! fit the size cap. Text is drawn with the faces `deckcraft-fonts` holds, families resolved as
+//! slide text resolves them (see [`text`](crate::text)), within caps on how much of it there is.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
 use std::io::{Cursor, Read};
 use std::sync::Arc;
+
+mod text;
+
+pub use text::TextFont;
 
 /// Longest side when the caller does not ask for one.
 pub const DEFAULT_SIDE: u32 = 1024;
@@ -91,9 +96,13 @@ pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((dim(w), dim(h)))
 }
 
-/// Straight RGBA, with the longer side `side` pixels.
+/// Straight RGBA, with the longer side `side` pixels. Text is drawn with the faces
+/// `deckcraft-fonts` holds now; once it holds more ([`deckcraft_fonts::FontDb::generation`]), a
+/// picture drawn before may draw differently.
 pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
-    let tree = parse(bytes)?;
+    let xml = svg_xml(bytes)?;
+    let _text = text::Session::begin(text::scan(&xml));
+    let tree = resvg::usvg::Tree::from_data(xml.as_ref(), &options()).ok()?;
     let size = tree.size();
     let (sw, sh) = (size.width(), size.height());
     if !(sw.is_finite() && sh.is_finite()) || sw < 1.0 || sh < 1.0 {
@@ -133,6 +142,26 @@ pub fn rasterize_png(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// The families the picture's visible text is drawn in, with the characters drawn in each: for
+/// the browser player, which fetches fonts before it draws. Text in an SVG nested in the picture
+/// isn't listed; text past the caps on how much a picture may have is not drawn, nor listed.
+pub fn text_fonts(bytes: &[u8]) -> Vec<TextFont> {
+    let Some(xml) = svg_xml(bytes) else { return Vec::new() };
+    let load = text::scan(&xml);
+    if load.elements == 0 || load.entities {
+        return Vec::new();
+    }
+    let _text = text::scan_session(load);
+    let mut opt = options();
+    // The text's spans are what counts, not the pictures.
+    opt.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    match resvg::usvg::Tree::from_data(xml.as_ref(), &opt) {
+        Ok(tree) => text::tree_fonts(&tree),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The document, without its text (no font is chosen outside [`rasterize`] and [`text_fonts`]).
 fn parse(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
     let xml = svg_xml(bytes)?;
     resvg::usvg::Tree::from_data(xml.as_ref(), &options()).ok()
@@ -143,6 +172,8 @@ fn options() -> resvg::usvg::Options<'static> {
     // The default string resolver opens a path in the href. Pictures must not read the disk.
     opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
     opt.image_href_resolver.resolve_data = Box::new(resolve_embedded);
+    // Faces come from deckcraft-fonts, never from usvg's own (empty) database or the system.
+    opt.font_resolver = text::resolver();
     opt
 }
 
@@ -217,6 +248,7 @@ fn nested_svg(data: &[u8], opts: &resvg::usvg::Options) -> Option<resvg::usvg::I
     SVG_NEST.with(|n| n.set(depth + 1));
     let _guard = NestGuard;
     let plain = svg_xml(data)?;
+    text::nested(text::scan(&plain));
     let tree = resvg::usvg::Tree::from_data_nested(plain.as_ref(), opts).ok()?;
     Some(resvg::usvg::ImageKind::SVG(tree))
 }
@@ -389,6 +421,163 @@ mod tests {
         let img = rasterize(svg.as_bytes(), 4).unwrap();
         let p = img.get_pixel(0, 0).0;
         assert!(p[0] > 200 && p[1] < 30, "the oversized image was drawn: {p:?}");
+    }
+
+    /// A 240 × 60 picture of one `<text>` element, as PowerPoint's SVG export writes them.
+    fn label(attrs: &str, text: &str) -> Vec<u8> {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="60"><text fill="#000000" {attrs} font-size="28" text-anchor="start" direction="ltr" writing-mode="lr-tb" transform="translate(8 42)">{text}</text></svg>"##
+        )
+        .into_bytes()
+    }
+
+    /// Pixels with any coverage.
+    fn ink(svg: &[u8]) -> usize {
+        rasterize(svg, 240).unwrap().pixels().filter(|p| p[3] > 0).count()
+    }
+
+    #[test]
+    fn text_in_an_available_family_is_drawn() {
+        // The last-resort face (always compiled in) under a family no machine has.
+        let face = deckcraft_fonts::FontDb::global().face(deckcraft_fonts::LAST_RESORT_FAMILY, "Regular");
+        deckcraft_fonts::FontDb::global().add_font_as(face.data().to_vec(), "Svgtest Grotesk");
+        let n = ink(&label(r#"font-family="Svgtest Grotesk,Svgtest Grotesk_MSFontService,sans-serif" font-weight="400""#, "Cape Pack"));
+        assert!(n > 200, "{n} inked pixels");
+    }
+
+    #[test]
+    fn text_in_a_missing_family_falls_back_to_a_stand_in() {
+        for family in [
+            "TT Commons,TT Commons_MSFontService,sans-serif",
+            "TT Commons Light,TT Commons Light_MSFontService,sans-serif",
+            "Aptos,Aptos_MSFontService,sans-serif",
+            "Nonesuch Display",
+            "Source Sans 3,serif",
+        ] {
+            let n = ink(&label(&format!(r#"font-family="{family}" font-style="normal" font-weight="400""#), "Option 1"));
+            assert!(n > 200, "{family}: {n} inked pixels");
+        }
+    }
+
+    #[test]
+    fn text_in_a_generic_family_or_none_is_drawn() {
+        for attrs in [r#"font-family="sans-serif""#, r#"font-family="serif""#, r#"font-family="monospace""#, ""] {
+            let n = ink(&label(attrs, "Preflight"));
+            assert!(n > 200, "{attrs:?}: {n} inked pixels");
+        }
+    }
+
+    #[test]
+    fn bold_italic_and_rotated_text_is_drawn() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><text fill="#FFFFFF" fill-opacity="1" font-family="Aptos,Aptos_MSFontService,sans-serif" font-weight="700" font-style="italic" font-size="24" transform="matrix(0.823741 0.566966 -0.566966 0.823741 40 40)">Preflight</text></svg>"##;
+        let img = rasterize(svg, 200).unwrap();
+        let white = img.pixels().filter(|p| p[3] > 128 && p[0] > 200 && p[1] > 200 && p[2] > 200).count();
+        assert!(white > 100, "{white} white pixels");
+    }
+
+    #[test]
+    fn transparent_text_stays_invisible() {
+        let hidden = label(r#"fill-opacity="0" font-family="Arial,Arial_MSFontService,sans-serif" font-weight="400""#, "C");
+        assert_eq!(ink(&hidden), 0);
+        assert!(text_fonts(&hidden).is_empty(), "invisible text asks for no font");
+    }
+
+    #[test]
+    fn text_past_the_caps_is_left_out_and_the_rest_still_draws() {
+        let mut many = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="10" height="10" fill="red"/>"#);
+        for _ in 0..=text::MAX_TEXT_ELEMENTS {
+            many.push_str(r#"<text x="20" y="30" font-size="20">W</text>"#);
+        }
+        many.push_str("</svg>");
+        let img = rasterize(many.as_bytes(), 40).unwrap();
+        assert_eq!(img.get_pixel(2, 2).0[0], 255, "the shapes still draw");
+        assert_eq!(img.pixels().filter(|p| p[3] > 0).count(), 100, "only the rectangle has ink");
+
+        // One element longer than the cap (usvg lays a line out in time that grows with its
+        // square), and many within it that add up past the total.
+        let long = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="0" y="30" font-size="20">{}</text></svg>"#,
+            "W".repeat(text::MAX_ELEMENT_BYTES + 1)
+        );
+        assert_eq!(ink(long.as_bytes()), 0);
+        let mut total = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">"#);
+        for _ in 0..=text::MAX_TEXT_BYTES / 1000 {
+            total.push_str(&format!(r#"<text x="0" y="30" font-size="20">{}</text>"#, "W".repeat(1000)));
+        }
+        total.push_str("</svg>");
+        assert_eq!(ink(total.as_bytes()), 0);
+
+        let entity = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY w "WWWWWWWW">]><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="0" y="30" font-size="20">&w;&w;</text></svg>"#;
+        assert_eq!(ink(entity), 0, "a declared entity can expand past the caps");
+        // An entity referenced outside any <text> that expands to one: the markup holds no
+        // <text> to count, so no count bounds it.
+        let markup = br#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY t "<text x='0' y='30' font-size='20'>WWW</text>">]><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="10" height="10" fill="red"/>&t;</svg>"#;
+        let img = rasterize(markup, 40).unwrap();
+        assert_eq!(img.get_pixel(2, 2).0[0], 255, "the shapes still draw");
+        assert_eq!(img.pixels().filter(|p| p[3] > 0).count(), 100, "only the rectangle has ink");
+        assert!(text_fonts(markup).is_empty(), "and its text asks for no font");
+        let predefined =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="0" y="30" font-size="20">&amp;&#87;</text></svg>"#;
+        assert!(ink(predefined) > 20);
+    }
+
+    #[test]
+    fn text_load_counts_elements_and_their_characters() {
+        let xml = br#"<svg><!-- <text>no</text> --><text a=">">ab<tspan>cd</tspan></text><svg:text/><text><![CDATA[xyz]]></text><textPath>q</textPath></svg>"#;
+        let load = text::scan(xml);
+        assert_eq!((load.elements, load.bytes, load.longest, load.entities), (3, 7, 4, false));
+    }
+
+    #[test]
+    fn copies_of_a_long_text_are_bounded() {
+        // The longest label allowed, shown 5000 times by <use>: far fewer copies are laid out.
+        let mut svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40"><defs><text id="t" x="0" y="30" font-size="2">{}</text></defs>"#,
+            "Wa b".repeat(text::MAX_ELEMENT_BYTES / 4)
+        );
+        for _ in 0..5000 {
+            svg.push_str(r##"<use xlink:href="#t"/>"##);
+        }
+        svg.push_str("</svg>");
+        let t = std::time::Instant::now();
+        assert!(rasterize(svg.as_bytes(), 40).is_some());
+        assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn text_fonts_lists_visible_families_once_per_style() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
+<text fill="#FFFFFF" fill-opacity="1" font-family="TT Commons,TT Commons_MSFontService,sans-serif" font-weight="400" font-size="24" transform="translate(10 20)">Cape Pack</text>
+<text fill="#FFFFFF" font-family="TT Commons,TT Commons_MSFontService,sans-serif" font-weight="700" font-size="24" transform="translate(10 40)">Bold</text>
+<text fill="#FFFFFF" font-family="TT Commons,TT Commons_MSFontService,sans-serif" font-weight="400" font-size="24" transform="translate(10 60)">Pack again</text>
+<text fill-opacity="0" font-family="Arial,Arial_MSFontService,sans-serif" font-size="24" transform="translate(10 80)">C</text>
+<text fill="#000" font-family="serif" font-size="24" transform="translate(200 20)">Tif</text>
+<text fill="none" stroke="#000" font-family="'Roboto Slab', serif" font-size="24" transform="translate(200 40)">日本</text>
+</svg>"##;
+        let fonts = text_fonts(svg.as_bytes());
+        let got: Vec<(&str, bool, Option<deckcraft_fonts::request::Category>)> =
+            fonts.iter().map(|f| (f.family.as_str(), f.bold, f.generic)).collect();
+        use deckcraft_fonts::request::Category::{Sans, Serif};
+        assert_eq!(
+            got,
+            [
+                ("TT Commons", false, Some(Sans)),
+                ("TT Commons", true, Some(Sans)),
+                ("Times New Roman", false, Some(Serif)),
+                ("Roboto Slab", false, Some(Serif))
+            ]
+        );
+        assert_eq!(fonts[0].chars, "CapePckgin");
+        assert_eq!(fonts[3].chars, "日本");
+        // A generic first always draws, so the family after it is never fetched.
+        let generic_first = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text fill="#000" font-family="sans-serif, Roboto" font-size="20" y="30">Hi</text></svg>"##;
+        let got: Vec<String> = text_fonts(generic_first).into_iter().map(|f| f.family).collect();
+        assert_eq!(got, ["Arial"]);
+        let family_first = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text fill="#000" font-family="Roboto, sans-serif" font-size="20" y="30">Hi</text></svg>"##;
+        let got: Vec<String> = text_fonts(family_first).into_iter().map(|f| f.family).collect();
+        assert_eq!(got, ["Roboto"]);
+        assert!(text_fonts(&icon("red")).is_empty());
+        assert!(text_fonts(b"not svg").is_empty());
     }
 
     fn b64(data: &[u8]) -> String {

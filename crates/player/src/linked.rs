@@ -233,7 +233,7 @@ fn media_base(base: &str) -> Option<(String, String)> {
 
 /// Every media id a slide may draw: its own references and its layout's and master's (theme,
 /// shapes, background, text styles; not the master's other layouts).
-fn slide_refs(pres: &Presentation, slide: &Slide) -> Vec<MediaId> {
+pub(crate) fn slide_refs(pres: &Presentation, slide: &Slide) -> Vec<MediaId> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut f = |id: &MediaId| {

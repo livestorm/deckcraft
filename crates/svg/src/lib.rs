@@ -569,6 +569,13 @@ mod tests {
         );
         assert_eq!(fonts[0].chars, "CapePckgin");
         assert_eq!(fonts[3].chars, "日本");
+        // A generic first always draws, so the family after it is never fetched.
+        let generic_first = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text fill="#000" font-family="sans-serif, Roboto" font-size="20" y="30">Hi</text></svg>"##;
+        let got: Vec<String> = text_fonts(generic_first).into_iter().map(|f| f.family).collect();
+        assert_eq!(got, ["Arial"]);
+        let family_first = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text fill="#000" font-family="Roboto, sans-serif" font-size="20" y="30">Hi</text></svg>"##;
+        let got: Vec<String> = text_fonts(family_first).into_iter().map(|f| f.family).collect();
+        assert_eq!(got, ["Roboto"]);
         assert!(text_fonts(&icon("red")).is_empty());
         assert!(text_fonts(b"not svg").is_empty());
     }

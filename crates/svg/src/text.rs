@@ -363,8 +363,8 @@ fn source_ptr(source: &fontdb::Source) -> *const u8 {
 /// A family text in a picture is drawn in, for the browser player to fetch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFont {
-    /// The family to fetch, as text resolves it: the first one named, `_MSFontService` folded
-    /// in, or the family a generic draws as when the list names none.
+    /// The family to fetch: the list's first entry, `_MSFontService` folded in, or the family a
+    /// generic draws as when the list starts with one (what follows it is never drawn).
     pub family: String,
     /// The kind of face the list's first generic keyword asks for, if it names one.
     pub generic: Option<Category>,
@@ -416,13 +416,13 @@ fn add(out: &mut Vec<TextFont>, font: &usvg::Font, text: &str) {
         Name::Generic(c) => Some(*c),
         Name::Family(_) => None,
     });
-    let family = names
-        .iter()
-        .find_map(|n| match n {
-            Name::Family(f) => Some(f.clone()),
-            Name::Generic(_) => None,
-        })
-        .unwrap_or_else(|| family_for(&names));
+    // The list's first entry: a family the player may still fetch, or a generic, which always
+    // draws (as the family it stands for), so nothing after it is ever used.
+    let family = match names.first() {
+        Some(Name::Family(f)) => f.clone(),
+        Some(Name::Generic(c)) => c.css_default_family().to_string(),
+        None => family_for(&names),
+    };
     let bold = font.weight() >= 600;
     let italic = font.style() != FontStyle::Normal;
     let i = match out.iter().position(|f: &TextFont| f.family.eq_ignore_ascii_case(&family) && f.bold == bold && f.italic == italic) {
